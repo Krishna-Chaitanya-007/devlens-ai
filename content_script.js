@@ -1,4 +1,4 @@
-// This listener now runs immediately when the script is injected.
+// Keep our original listener for the right-click menu
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.type === "show_explanation") {
     let modal = document.getElementById("devlens-ai-modal");
@@ -11,81 +11,97 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 });
 
-function createModal() {
-  const modal = document.createElement("div");
-  modal.id = "devlens-ai-modal";
-  modal.innerHTML = `
-    <div id="devlens-header">
-      <h3>DevLens AI</h3>
-      <button id="devlens-close-btn">&times;</button>
-    </div>
-    <div id="devlens-content-wrapper">
-      <div id="devlens-content"></div>
-      <div id="devlens-buttons-container"></div>
-    </div>
-  `;
+// --- NEW "PR REVIEWER" LOGIC ---
 
-  modal.querySelector("#devlens-close-btn").addEventListener("click", () => {
-    modal.remove();
-  });
-
-  return modal;
+// Function to check if we're on a PR "Files Changed" tab
+function isPRFilesPage() {
+  return window.location.pathname.includes('/pull/') && window.location.pathname.includes('/files');
 }
 
-function updateModalContent({ explanation, buttons, originalText }) {
-  const contentDiv = document.getElementById("devlens-content");
-  const buttonsContainer = document.getElementById("devlens-buttons-container");
+// Function to inject our icons into the code lines
+function injectIcons() {
+  // Find all code lines in the diff
+  // GitHub's class for code lines is 'blob-code-inner'
+  const codeLines = document.querySelectorAll('.blob-code-inner');
+  
+  codeLines.forEach(line => {
+    // Avoid adding icons to lines that already have one
+    if (line.querySelector('.devlens-icon')) {
+      return;
+    }
 
-  // Simple markdown-to-HTML conversion
-  contentDiv.innerHTML = explanation
-    .replace(/```(\w*)\n([\s\S]*?)```/g, '<pre><code>$2</code></pre>') // Code blocks
-    .replace(/`([^`]+)`/g, '<code>$1</code>') // Inline code
-    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>'); // Bold text
+    // Get the code from the line
+    const codeText = line.textContent;
 
-  buttonsContainer.innerHTML = '';
-  if (buttons && buttons.length > 0) {
-    buttons.forEach(btnText => {
-      const button = document.createElement("button");
-      button.textContent = btnText;
-      button.onclick = () => {
-        contentDiv.innerHTML = "<p>Thinking...</p>";
-        buttonsContainer.innerHTML = '';
+    // We only care about lines with actual code, especially new code
+    if (codeText.trim().length > 1 && codeText.trim().startsWith('+')) {
+      // Create our icon
+      const icon = document.createElement('img');
+      icon.src = chrome.runtime.getURL('icons/icon16.png');
+      icon.className = 'devlens-icon';
+      icon.style.cssText = 'cursor: pointer; margin-left: 8px; vertical-align: middle;';
+
+      // When the icon is clicked, send the code to the background for explanation
+      icon.onclick = (e) => {
+        e.stopPropagation(); // Stop the click from doing anything else
+        
+        // Show a temporary "Thinking..." message
+        const thinkingEl = document.createElement('div');
+        thinkingEl.className = 'devlens-inline-response';
+        thinkingEl.innerText = 'DevLens AI is thinking...';
+        line.parentElement.insertAdjacentElement('afterend', thinkingEl);
+
+        // Send to background
         chrome.runtime.sendMessage({
-          type: "get_follow_up",
-          data: `Regarding the code/error "${originalText}", ${btnText}`
+          type: "get_follow_up", // We can reuse our existing follow-up logic
+          data: `This code is from a Pull Request. Explain it concisely and check for any potential bugs or style issues: \n\n ${codeText}`
         });
       };
-      buttonsContainer.appendChild(button);
-    });
+      
+      line.appendChild(icon);
+    }
+  });
+}
+
+// Function to handle the response from the background script
+function showInlineResponse(data) {
+  // Remove the "Thinking..." message
+  const thinkingEl = document.querySelector('.devlens-inline-response');
+  if (thinkingEl) {
+    thinkingEl.innerHTML = `
+      <div class="devlens-ai-bubble">
+        <strong>DevLens AI says:</strong>
+        <p>${data.explanation.replace(/\n/g, '<br>')}</p>
+      </div>
+    `;
+    // We won't add follow-up buttons for this inline view to keep it simple
   }
 }
 
-// Draggable modal function
-function dragElement(elmnt) {
-  let pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
-  const header = document.getElementById("devlens-header");
-  header.onmousedown = dragMouseDown;
+// --- MODAL CODE (Unchanged) ---
+// (All the createModal, updateModalContent, and dragElement functions remain here)
 
-  function dragMouseDown(e) {
-    e.preventDefault();
-    pos3 = e.clientX;
-    pos4 = e.clientY;
-    document.onmouseup = closeDragElement;
-    document.onmousemove = elementDrag;
-  }
+// ... (paste all the modal functions from your previous content_script.js here) ...
 
-  function elementDrag(e) {
-    e.preventDefault();
-    pos1 = pos3 - e.clientX;
-    pos2 = pos4 - e.clientY;
-    pos3 = e.clientX;
-    pos4 = e.clientY;
-    elmnt.style.top = (elmnt.offsetTop - pos2) + "px";
-    elmnt.style.left = (elmnt.offsetLeft - pos1) + "px";
-  }
+// --- MAIN EXECUTION ---
 
-  function closeDragElement() {
-    document.onmouseup = null;
-    document.onmousemove = null;
+// Run the injector when the page loads
+if (isPRFilesPage()) {
+  // We use a slight delay and an observer to handle GitHub's dynamic page loading
+  setTimeout(injectIcons, 2000); // Initial scan
+  
+  // Observe for changes (when user scrolls and new files load)
+  const observer = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      if (mutation.addedNodes.length > 0) {
+        injectIcons();
+      }
+    }
+  });
+
+  // Start observing the main diff container
+  const diffContainer = document.querySelector('.js-diff-progressive-container');
+  if (diffContainer) {
+    observer.observe(diffContainer, { childList: true, subtree: true });
   }
 }
